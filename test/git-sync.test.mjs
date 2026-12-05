@@ -313,6 +313,12 @@ test('existing checkout shares its Git metadata with the group, so a writer with
   const cli = new URL('../bin/ez-library.mjs', import.meta.url).pathname;
   const doctor = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
   assert.deepEqual(doctor.data.folderSync.checkout, { sharedRepository: 'group' });
+  // doctor still reports when the checkout's .git is gone.
+  await fs.rename(path.join(checkout, '.git'), path.join(checkout, '.git-moved'));
+  const missing = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
+  assert.equal(missing.data.folderSync.checkout.sharedRepository, null);
+  assert.match(missing.data.folderSync.checkout.error, /shared repository/);
+  await fs.rename(path.join(checkout, '.git-moved'), path.join(checkout, '.git'));
   // A checkout bound before this setting existed gets it on its next cycle.
   outside(['-C', checkout, 'config', '--local', '--unset', 'core.sharedRepository']);
   await cycle(root, config);

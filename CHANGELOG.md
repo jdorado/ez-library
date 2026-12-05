@@ -2,7 +2,7 @@
 
 ## 0.1.0-beta.26
 
-- A Git-bound existing checkout (`git-adopt --existing-checkout`) now carries `core.sharedRepository=group` in its repository config, set at adoption and checked every cycle (written only when missing or different). Git then creates objects, refs, logs and the index group read/write for every writer, including the agent's own `git` running under another uid with umask 022. Before, on an OVH agent the coach's `git add` (uid `ezrelay`, group `ezadmin`) created `.git/index` `0644` and object directories `0755`, and the Library sync (uid 1000, same group) could no longer write them. Metadata another uid wrote before the setting keeps its modes. `doctor` reports the value as `folderSync.checkout.sharedRepository`.
+- A Git-bound existing checkout (`git-adopt --existing-checkout`) now carries `core.sharedRepository=group` in its repository config, set at adoption and checked every cycle (written only when missing or different). Git then creates objects, refs, logs and the index group read/write for every writer, including the agent's own `git` running under another uid with umask 022. Before, on an OVH agent the coach's `git add` (uid `ezrelay`, group `ezadmin`) created `.git/index` `0644` and object directories `0755`, and the Library sync (uid 1000, same group) could no longer write them. Metadata another uid wrote before the setting keeps its modes. `doctor` reports the value as `folderSync.checkout.sharedRepository` (`null` with an `error` when the checkout cannot be read).
 - The staged-changes conflict on an existing checkout names the staged paths (up to five) and says how to proceed: commit them with native Git, or unstage them so the next cycle commits them. Staged changes still stop the cycle.
 
 ## 0.1.0-beta.25

@@ -101,7 +101,7 @@ export async function readSharedRepository(root, config) {
   return current.stdout.trim() || null;
 }
 async function sharedRepository(root, config) {
-  if (await readSharedRepository(root, config) !== SHARED_REPOSITORY) succeeded(await git(root, config, ['config', '--local', 'core.sharedRepository', SHARED_REPOSITORY]), 'Share repository with the Library group');
+  if (await readSharedRepository(root, config) !== SHARED_REPOSITORY) succeeded(await git(root, config, ['config', '--local', 'core.sharedRepository', SHARED_REPOSITORY]), 'Share repository with the Library group (if permission is denied, give the checkout\'s .git group write once)');
 }
 
 async function cleanPullTree(root, config) {
