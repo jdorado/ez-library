@@ -1,7 +1,7 @@
 import { setTimeout } from 'node:timers/promises';
 import { mirrorStatus } from './git-mirror.mjs';
 import { syncRun, syncStatus } from './sync.mjs';
-import { locked } from './store.mjs';
+import { locked, UMASK } from './store.mjs';
 import { refreshIndex } from './indexer.mjs';
 import { embeddingStatus } from './embedding-client.mjs';
 import { catalog, libraryRoot } from './libraries.mjs';
@@ -9,6 +9,7 @@ import { catalog, libraryRoot } from './libraries.mjs';
 // One resident supervisor, no LLM polling or provider transport implementation.
 // Native bisync owns deltas, conflicts, receipts, and recovery. The same Library
 // writer lock serializes CLI writes, transfers, and QMD refresh.
+process.umask(UMASK);
 const root = process.env.EZ_LIBRARY_STATE || '/state';
 let stopping = false;
 const controller = new AbortController();

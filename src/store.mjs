@@ -20,6 +20,10 @@ const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 // owner and group read/write, nothing for others. Under a default ACL the group bits become the ACL mask,
 // so 0600 (or 0700 for a directory) would silently mask every named-user entry to no access. State stays 0600/0700.
 export const CONTENT_MODE = 0o660, CONTENT_DIR_MODE = 0o770;
+// Native Git, rclone and QMD create files under the process umask, not CONTENT_MODE. Each entry point sets
+// this umask so whatever they write (a pulled folder, a merged file) is group read/write like the rest of files/.
+// It only clears others' bits, so explicit 0600/0700 state modes stay private.
+export const UMASK = 0o007;
 export const defaults = () => ({ schemaVersion: 1, storage: { mode: 'local' }, backup: { mode: 'off' } });
 
 function keys(value, allowed) {

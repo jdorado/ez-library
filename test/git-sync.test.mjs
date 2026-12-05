@@ -419,3 +419,23 @@ test('operation --key adds the Git receipt only on a Git-bound Library', async t
   const after = read(root, 'k');
   assert.equal(after.state, 'stored'); assert.equal(after.git.state, 'pushed'); assert.match(after.git.commit, /^[a-f0-9]{40}$/);
 });
+
+test('sync-run pulls a new folder group read/write for the agent, whatever the service umask', async t => {
+  // The container runs with umask 022, so native Git used to create a pulled folder 0755 and its files 0644:
+  // the agent's executor, a group member, could not write them. The entry point's umask makes them 0770/0660.
+  const { root, remote, external, outside, publish } = await setup(t);
+  const previous = process.umask(0o022); t.after(() => process.umask(previous));
+  await fs.mkdir(root);
+  outside(['clone', remote, path.join(root, 'files')]);
+  await gitAdopt(root, remote, 'main', root, true);
+  await fs.mkdir(path.join(external, 'workouts/archive'), { recursive: true });
+  await fs.writeFile(path.join(external, 'workouts/decisions.md'), 'Incoming decision');
+  await fs.writeFile(path.join(external, 'workouts/archive/old.md'), 'Archived');
+  publish();
+  const cli = new URL('../bin/ez-library.mjs', import.meta.url).pathname;
+  execFileSync(process.execPath, [cli, 'sync-run'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } });
+  const mode = file => fs.stat(path.join(root, 'files', file)).then(s => s.mode & 0o777);
+  assert.equal(await fs.readFile(path.join(root, 'files/workouts/decisions.md'), 'utf8'), 'Incoming decision');
+  for (const dir of ['workouts', 'workouts/archive']) assert.equal(await mode(dir), 0o770, dir);
+  for (const file of ['workouts/decisions.md', 'workouts/archive/old.md']) assert.equal(await mode(file), 0o660, file);
+});

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-beta.25
+
+- Files and folders that native Git, rclone or QMD create (a folder pulled from the workspace's GitHub repository, a merged file) are now group read/write (`0770`/`0660`) instead of following the container's `022` umask (`0755`/`0644`). The CLI and the sync supervisor set umask `007` at start. On a host where the Library user is not the agent's user but shares its group (Ez agents on OVH: Library uid 1000, agent `ezrelay` in group `ezadmin`), a newly pulled folder was not writable by the agent until changed by hand. `put`/`replace` content files are now `0660` under any service umask (before, `022` left them `0640`). Others get nothing; state modes are unchanged.
+
 ## 0.1.0-beta.24
 
 - `put --from-file ABSOLUTE_PATH` writes a file above the host's 1 MiB stdin cap: the service now declares `workspace: true` (read-only agent workspace) and the plugin streams the file from there. The path must be absolute and resolve to a regular file inside the workspace root named by `EZ_AGENT_WORKSPACE`; a relative or outside path, a directory, an unreadable file, a symlink leaving the workspace, or a host that does not set the variable fail with exit 2 before anything is written. The file is the only source and stdin is ignored (never read). The check applies to the open handle: the kernel's path for it (`/proc/self/fd/N`) must be a regular file inside the workspace, so a directory swapped for a symlink meanwhile is refused; where `/proc/self/fd` does not exist (not Linux) the flag is refused and stdin remains. `--expected`, `--key`, the writer lock, the receipt and the 512 MiB limit are unchanged. Reads of large files use `get --offset/--length`; the 1 MiB limit applies to stdin and command output. Requires a core that sets `EZ_AGENT_WORKSPACE` (jdorado/ez-agents#390); the service now mounts the workspace, so installing needs the manager's normal activation. Closes #58.
