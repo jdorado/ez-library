@@ -292,7 +292,7 @@ test('existing checkout rejects staged work, branch changes and origin changes w
   const { config } = await gitAdopt(root, remote, 'main', root, true);
   outside(['-C', checkout, 'add', 'note0.md']);
   const staged = await fs.readFile(path.join(checkout, '.git/index'));
-  await assert.rejects(cycle(root, config), { code: 'CONFLICT' });
+  await assert.rejects(cycle(root, config), { code: 'CONFLICT', message: /1 staged change\(s\) \(note0\.md\).*git restore --staged/ });
   assert.deepEqual(await fs.readFile(path.join(checkout, '.git/index')), staged);
   outside(['-C', checkout, 'reset', '--', 'note0.md']);
   outside(['-C', checkout, 'checkout', '-b', 'other']);
@@ -301,6 +301,33 @@ test('existing checkout rejects staged work, branch changes and origin changes w
   outside(['-C', checkout, 'remote', 'set-url', 'origin', remote + '-other']);
   await assert.rejects(cycle(root, config), { code: 'CONFLICT' });
   assert.equal(await fs.readFile(path.join(checkout, 'note0.md'), 'utf8'), 'User staged edit');
+});
+
+test('existing checkout shares its Git metadata with the group, so a writer with umask 022 leaves it writable', async t => {
+  const { root, remote, outside } = await setup(t);
+  await fs.mkdir(root); outside(['clone', remote, path.join(root, 'files')]);
+  const checkout = path.join(root, 'files');
+  const setting = () => outside(['-C', checkout, 'config', '--local', '--get', 'core.sharedRepository']).trim();
+  const { config } = await gitAdopt(root, remote, 'main', root, true);
+  assert.equal(setting(), 'group');
+  const cli = new URL('../bin/ez-library.mjs', import.meta.url).pathname;
+  const doctor = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
+  assert.deepEqual(doctor.data.folderSync.checkout, { sharedRepository: 'group' });
+  // A checkout bound before this setting existed gets it on its next cycle.
+  outside(['-C', checkout, 'config', '--local', '--unset', 'core.sharedRepository']);
+  await cycle(root, config);
+  assert.equal(setting(), 'group');
+  // The agent's own git (another uid in the Library group, umask 022) stages and commits.
+  await fs.writeFile(path.join(checkout, 'agent.md'), 'Agent commit');
+  const previous = process.umask(0o022);
+  try { outside(['-C', checkout, 'add', 'agent.md']); outside(['-C', checkout, 'commit', '-m', 'Agent work']); }
+  finally { process.umask(previous); }
+  const oid = outside(['-C', checkout, 'rev-parse', 'HEAD:agent.md']).trim();
+  for (const name of ['index', 'objects/' + oid.slice(0, 2), 'logs/HEAD', 'logs/refs/heads/main'])
+    assert.equal((await fs.stat(path.join(checkout, '.git', name))).mode & 0o060, 0o060, name + ' is group read/write');
+  const synced = await cycle(root, config);
+  assert.equal(outside(['--git-dir', remote, 'rev-parse', 'main']).trim(), synced.commit);
+  assert.equal(outside(['--git-dir', remote, 'show', 'main:agent.md']), 'Agent commit');
 });
 
 test('a stalled Git transport ends the cycle UNAVAILABLE, releases the writer lock and the next sync succeeds', async t => {

@@ -83,10 +83,25 @@ async function existingCheckout(root, config) {
     try { await fs.lstat(path.join(root, 'files/.git', name)); fail('CONFLICT', 'Checkout has an active Git operation; finish it before syncing'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  const staged = await git(root, config, ['diff', '--cached', '--quiet']);
-  if (staged.code === 1) fail('CONFLICT', 'Checkout has staged changes; preserve or commit them before syncing');
-  succeeded(staged, 'Inspect existing index');
+  await sharedRepository(root, config);
+  const staged = await git(root, config, ['diff', '--cached', '--name-only', '-z']);
+  const paths = succeeded(staged, 'Inspect existing index').split('\0').filter(Boolean);
+  if (paths.length) fail('CONFLICT', `Checkout has ${paths.length} staged change(s) (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', ...' : ''}); commit them with native git, or unstage them (git restore --staged -- PATH) so the next cycle commits them`);
   return origin;
+}
+
+// A mounted checkout can also be written by the agent's own git under another uid in the
+// Library's group, with a 022 umask. Repository config (read by every git that runs here, unlike
+// a -c flag) makes Git create its objects, refs, logs and index group read/write, so neither
+// writer leaves metadata the other cannot update. Files another uid already wrote stay as they are.
+export const SHARED_REPOSITORY = 'group';
+export async function readSharedRepository(root, config) {
+  const current = await git(root, config, ['config', '--local', '--get', 'core.sharedRepository']);
+  if (![0, 1].includes(current.code)) succeeded(current, 'Read shared repository setting');
+  return current.stdout.trim() || null;
+}
+async function sharedRepository(root, config) {
+  if (await readSharedRepository(root, config) !== SHARED_REPOSITORY) succeeded(await git(root, config, ['config', '--local', 'core.sharedRepository', SHARED_REPOSITORY]), 'Share repository with the Library group');
 }
 
 async function cleanPullTree(root, config) {
