@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta.26
+
+- A Git-bound existing checkout (`git-adopt --existing-checkout`) now carries `core.sharedRepository=group` in its repository config, set at adoption and checked every cycle (written only when missing or different). Git then creates objects, refs, logs and the index group read/write for every writer, including the agent's own `git` running under another uid with umask 022. Before, on an OVH agent the coach's `git add` (uid `ezrelay`, group `ezadmin`) created `.git/index` `0644` and object directories `0755`, and the Library sync (uid 1000, same group) could no longer write them. Git does not change existing metadata, so each cycle also adds group write to the `.git` entries the Library's uid owns (directories `rwx` plus setgid, writable files `rw`; read-only object files stay read-only): object directories the sync created before beta.25 under umask 022 were `0755` and refused the agent's `git add`. Entries another uid owns keep their modes. `doctor` reports `folderSync.checkout.sharedRepository` and `groupUnwritable` (the count of `.git` entries the group still cannot write, with up to five `examples`), or `sharedRepository: null` with an `error` when the checkout cannot be read.
+- The staged-changes conflict on an existing checkout names the staged paths (up to five) and says how to proceed: commit them with native Git, or unstage them so the next cycle commits them. Staged changes still stop the cycle.
+
 ## 0.1.0-beta.25
 
 - Files and folders that native Git, rclone or QMD create (a folder pulled from the workspace's GitHub repository, a merged file) are now group read/write (`0770`/`0660`) instead of following the container's `022` umask (`0755`/`0644`). The CLI and the sync supervisor set umask `007` at start. On a host where the Library user is not the agent's user but shares its group (Ez agents on OVH: Library uid 1000, agent `ezrelay` in group `ezadmin`), a newly pulled folder was not writable by the agent until changed by hand. `put`/`replace` content files are now `0660` under any service umask (before, `022` left them `0640`). Others get nothing; state modes are unchanged.

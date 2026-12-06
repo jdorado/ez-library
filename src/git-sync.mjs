@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { atomic, fail, hash, jsonBytes, locked, safePath, settings } from './store.mjs';
 import { native, succeeded } from './native.mjs';
@@ -83,12 +84,53 @@ async function existingCheckout(root, config) {
     try { await fs.lstat(path.join(root, 'files/.git', name)); fail('CONFLICT', 'Checkout has an active Git operation; finish it before syncing'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  const staged = await git(root, config, ['diff', '--cached', '--quiet']);
-  if (staged.code === 1) fail('CONFLICT', 'Checkout has staged changes; preserve or commit them before syncing');
-  succeeded(staged, 'Inspect existing index');
+  await sharedRepository(root, config);
+  const staged = await git(root, config, ['diff', '--cached', '--name-only', '-z']);
+  const paths = succeeded(staged, 'Inspect existing index').split('\0').filter(Boolean);
+  if (paths.length) fail('CONFLICT', `Checkout has ${paths.length} staged change(s) (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', ...' : ''}); commit them with native git, or unstage them (git restore --staged -- PATH) so the next cycle commits them`);
   return origin;
 }
 
+// A mounted checkout can also be written by the agent's own git under another uid in the
+// Library's group, with a 022 umask. Repository config (read by every git that runs here, unlike
+// a -c flag) makes Git create its objects, refs, logs and index group read/write, so neither
+// writer leaves metadata the other cannot update. It does not change what already exists, so each
+// cycle also gives the group what Git would for the metadata this uid owns: directories rwx and
+// setgid, writable files rw. Entries another uid owns can only be changed by that uid or an admin.
+export const SHARED_REPOSITORY = 'group';
+export async function readSharedRepository(root, config) {
+  const current = await git(root, config, ['config', '--local', '--get', 'core.sharedRepository']);
+  if (![0, 1].includes(current.code)) succeeded(current, 'Read shared repository setting');
+  return current.stdout.trim() || null;
+}
+async function sharedRepository(root, config) {
+  if (await readSharedRepository(root, config) !== SHARED_REPOSITORY) succeeded(await git(root, config, ['config', '--local', 'core.sharedRepository', SHARED_REPOSITORY]), 'Share repository with the Library group (if permission is denied, give the checkout\'s .git group write once)');
+  await groupUnwritable(root, true);
+}
+// .git entries the group cannot write (read-only object files excepted), relative to the checkout.
+// With repair, those this uid owns are fixed first and only other owners' entries are returned.
+export async function groupUnwritable(root, repair = false) {
+  const base = path.join(root, 'files'), uid = process.getuid(), left = [];
+  // Another git may remove a lock or temporary entry meanwhile; that entry is simply skipped.
+  const gone = error => { if (['ENOENT', 'ELOOP'].includes(error.code)) return null; throw error; };
+  async function visit(file, top) {
+    const stat = await fs.lstat(file).catch(gone);
+    if (!stat || stat.isSymbolicLink() || !(stat.isDirectory() || stat.isFile())) return;
+    const want = stat.isDirectory() ? 0o070 : stat.mode & 0o200 ? 0o060 : 0;
+    if ((stat.mode & want) !== want) {
+      if (repair && stat.uid === uid) {
+        // Through a handle opened without following links, so a swapped-in symlink is never chmodded.
+        const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(gone);
+        // setgid keeps new entries in the directory's group; the kernel may drop it, which Git tolerates too.
+        if (handle) try { await handle.chmod((stat.mode & 0o7777) | want | (stat.isDirectory() ? 0o2000 : 0)); } finally { await handle.close(); }
+      } else left.push(path.relative(base, file));
+    }
+    // A missing checkout .git is an error; a vanished subdirectory is not.
+    if (stat.isDirectory()) for (const name of await fs.readdir(file).catch(top ? e => { throw e; } : gone) ?? []) await visit(path.join(file, name), false);
+  }
+  await visit(path.join(base, '.git'), true);
+  return left;
+}
 async function cleanPullTree(root, config) {
   const changes = succeeded(await git(root, config, ['status', '--porcelain=v1', '--untracked-files=all']), 'Inspect pull-only working tree');
   if (changes) fail('CONFLICT', 'Pull-only library has local changes; preserve and reconcile them before syncing');
