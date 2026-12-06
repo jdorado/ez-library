@@ -113,7 +113,7 @@ test('bounds and interrupted input leave no partial target or active lock', asyn
   assert.deepEqual(await fs.readdir(path.join(root, 'files')), ['notes']);
   assert.deepEqual(await fs.readdir(path.join(root, 'files/notes')), []);
   await assert.rejects(fs.stat(path.join(root, 'files/partial.md')), code('ENOENT'));
-  await assert.rejects(fs.stat(path.join(root, '.writer-lock')), code('ENOENT'));
+  await assert.rejects(fs.lstat(path.join(root, '.writer-lock')), code('ENOENT'));
 });
 
 test('traversal, hidden files and symlink ancestors are rejected', async t => {
@@ -179,7 +179,7 @@ test('a live writer is waited for instead of failing BUSY', async t => {
   const release = new Promise(resolve => setTimeout(async () => { await fs.unlink(lock); resolve(); }, 600));
   await save(root, 'after wait');
   await release;
-  await assert.rejects(fs.stat(lock), code('ENOENT'));
+  await assert.rejects(fs.lstat(lock), code('ENOENT'));
 });
 
 test('a lock left by a dead process on this host is reclaimed, including a restart that reuses our pid', async t => {
@@ -188,7 +188,7 @@ test('a lock left by a dead process on this host is reclaimed, including a resta
     const root = await fixture(t); const lock = path.join(root, '.writer-lock');
     await fs.symlink(JSON.stringify({ pid, host: hostname(), at: '2026-11-24T08:10:12.895Z' }), lock);
     assert.equal(await locked(root, () => 'ran'), 'ran');
-    await assert.rejects(fs.stat(lock), code('ENOENT'));
+    await assert.rejects(fs.lstat(lock), code('ENOENT'));
   }
 });
 
@@ -205,7 +205,7 @@ test('concurrent processes reclaim one dead lock without overlapping writers', a
     const codes = await Promise.all(Array.from({ length: 4 }, () => new Promise(resolve =>
       spawn(process.execPath, ['--input-type=module', '-e', child, root], { stdio: 'inherit' }).on('exit', resolve))));
     assert.deepEqual(codes, [0, 0, 0, 0]);
-    await assert.rejects(fs.stat(lock), code('ENOENT'));
+    await assert.rejects(fs.lstat(lock), code('ENOENT'));
     await assert.rejects(fs.stat(`${lock}.reclaim`), code('ENOENT'));
   }
 });

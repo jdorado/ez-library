@@ -2,7 +2,7 @@
 
 ## 0.1.0-beta.27
 
-- The writer lock `.writer-lock` is now a symlink whose target is its owner record, created with one `symlink` and released with one `unlink`. Before, it was a directory and the owner a file written after it, so a writer killed between the two steps, or while writing or removing the owner, left a lock with no owner, and every later writer failed `BUSY` ("needs attention") until an operator removed it. A lock now always names its owner, so a writer killed on the same host is reclaimed like any dead owner. A directory lock left by an earlier release still has no owner and still fails closed: confirm no Library command is active, then remove it (`rmdir`). Seen on an agent whose two libraries had no successful sync for a month after a sync was killed under beta.18, which wrote no owner at all.
+- The writer lock `.writer-lock` is now a symlink whose target is its owner record, created with one `symlink` and released with one `unlink`. Before, it was a directory and the owner a file written after it, so a writer killed between the two steps, or while writing or removing the owner, left a lock with no owner, and every later writer failed `BUSY` ("needs attention") until an operator removed it. A lock now always names its owner, so a writer killed on the same host is reclaimed like any dead owner. A directory lock left by an earlier release (empty, or holding an `owner` file) is not read as an owner and fails closed: confirm no Library command is active, then remove it (`rm -r .writer-lock`). Seen on an agent whose two libraries had no successful sync for a month after a sync was killed under beta.18, which wrote no owner at all.
 
 ## 0.1.0-beta.26
 
