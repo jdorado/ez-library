@@ -93,7 +93,9 @@ async function existingCheckout(root, config) {
 // A mounted checkout can also be written by the agent's own git under another uid in the
 // Library's group, with a 022 umask. Repository config (read by every git that runs here, unlike
 // a -c flag) makes Git create its objects, refs, logs and index group read/write, so neither
-// writer leaves metadata the other cannot update. Files another uid already wrote stay as they are.
+// writer leaves metadata the other cannot update. It does not change what already exists, so each
+// cycle also gives the group what Git would for the metadata this uid owns: directories rwx and
+// setgid, writable files rw. Entries another uid owns can only be changed by that uid or an admin.
 export const SHARED_REPOSITORY = 'group';
 export async function readSharedRepository(root, config) {
   const current = await git(root, config, ['config', '--local', '--get', 'core.sharedRepository']);
@@ -102,8 +104,25 @@ export async function readSharedRepository(root, config) {
 }
 async function sharedRepository(root, config) {
   if (await readSharedRepository(root, config) !== SHARED_REPOSITORY) succeeded(await git(root, config, ['config', '--local', 'core.sharedRepository', SHARED_REPOSITORY]), 'Share repository with the Library group (if permission is denied, give the checkout\'s .git group write once)');
+  await groupUnwritable(root, true);
 }
-
+// .git entries the group cannot write (read-only object files excepted), relative to the checkout.
+// With repair, those this uid owns are fixed first and only other owners' entries are returned.
+export async function groupUnwritable(root, repair = false) {
+  const base = path.join(root, 'files'), uid = process.getuid(), left = [];
+  for (const entry of await fs.readdir(path.join(base, '.git'), { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    // Another git may remove a lock or temporary file meanwhile.
+    const stat = await fs.lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    if (!stat || stat.isSymbolicLink()) continue;
+    const want = stat.isDirectory() ? 0o070 : stat.mode & 0o200 ? 0o060 : 0;
+    if ((stat.mode & want) === want) continue;
+    // setgid keeps new entries in the directory's group; the kernel may drop it, which Git tolerates too.
+    if (repair && stat.uid === uid) await fs.chmod(file, (stat.mode & 0o7777) | want | (stat.isDirectory() ? 0o2000 : 0));
+    else left.push(path.relative(base, file));
+  }
+  return left;
+}
 async function cleanPullTree(root, config) {
   const changes = succeeded(await git(root, config, ['status', '--porcelain=v1', '--untracked-files=all']), 'Inspect pull-only working tree');
   if (changes) fail('CONFLICT', 'Pull-only library has local changes; preserve and reconcile them before syncing');

@@ -308,16 +308,26 @@ test('existing checkout shares its Git metadata with the group, so a writer with
   await fs.mkdir(root); outside(['clone', remote, path.join(root, 'files')]);
   const checkout = path.join(root, 'files');
   const setting = () => outside(['-C', checkout, 'config', '--local', '--get', 'core.sharedRepository']).trim();
+  const service = process.umask(0o007); t.after(() => process.umask(service)); // as the CLI and supervisor set it
   const { config } = await gitAdopt(root, remote, 'main', root, true);
   assert.equal(setting(), 'group');
   const cli = new URL('../bin/ez-library.mjs', import.meta.url).pathname;
   const doctor = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
-  assert.deepEqual(doctor.data.folderSync.checkout, { sharedRepository: 'group' });
+  assert.deepEqual(doctor.data.folderSync.checkout, { sharedRepository: 'group', groupUnwritable: 0 });
+  // Metadata this uid wrote before the setting (umask 022) is reported, then repaired by the next cycle.
+  const legacy = path.join(checkout, '.git/objects/ee'), legacyLog = path.join(checkout, '.git/logs/HEAD');
+  await fs.mkdir(legacy, { mode: 0o755 }); await fs.chmod(legacy, 0o755); await fs.chmod(legacyLog, 0o644);
+  const before = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
+  assert.equal(before.data.folderSync.checkout.groupUnwritable, 2);
+  assert.deepEqual(before.data.folderSync.checkout.examples.sort(), ['.git/logs/HEAD', '.git/objects/ee']);
+  await cycle(root, config);
+  assert.equal((await fs.stat(legacy)).mode & 0o070, 0o070);
+  assert.equal((await fs.stat(legacyLog)).mode & 0o060, 0o060);
   // doctor still reports when the checkout's .git is gone.
   await fs.rename(path.join(checkout, '.git'), path.join(checkout, '.git-moved'));
   const missing = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
   assert.equal(missing.data.folderSync.checkout.sharedRepository, null);
-  assert.match(missing.data.folderSync.checkout.error, /shared repository/);
+  assert.ok(missing.data.folderSync.checkout.error);
   await fs.rename(path.join(checkout, '.git-moved'), path.join(checkout, '.git'));
   // A checkout bound before this setting existed gets it on its next cycle.
   outside(['-C', checkout, 'config', '--local', '--unset', 'core.sharedRepository']);
@@ -325,9 +335,9 @@ test('existing checkout shares its Git metadata with the group, so a writer with
   assert.equal(setting(), 'group');
   // The agent's own git (another uid in the Library group, umask 022) stages and commits.
   await fs.writeFile(path.join(checkout, 'agent.md'), 'Agent commit');
-  const previous = process.umask(0o022);
+  process.umask(0o022);
   try { outside(['-C', checkout, 'add', 'agent.md']); outside(['-C', checkout, 'commit', '-m', 'Agent work']); }
-  finally { process.umask(previous); }
+  finally { process.umask(0o007); }
   const oid = outside(['-C', checkout, 'rev-parse', 'HEAD:agent.md']).trim();
   for (const name of ['index', 'objects/' + oid.slice(0, 2), 'logs/HEAD', 'logs/refs/heads/main'])
     assert.equal((await fs.stat(path.join(checkout, '.git', name))).mode & 0o060, 0o060, name + ' is group read/write');

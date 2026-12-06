@@ -13,7 +13,7 @@ import { indexStatus } from './indexer.mjs';
 import { embeddingStatus } from './embedding-client.mjs';
 import { addLibrary, selectLibrary, sources, searchLibraries } from './libraries.mjs';
 import { mirrorAdopt, mirrorStatus, mirrorPolicy } from './git-mirror.mjs';
-import { gitKey, gitAdopt, git, remoteReceipt, readSharedRepository } from './git-sync.mjs';
+import { gitKey, gitAdopt, git, remoteReceipt, readSharedRepository, groupUnwritable } from './git-sync.mjs';
 import { gzipFile } from './compress.mjs';
 
 const version = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url))).version;
@@ -274,7 +274,8 @@ export async function main(argv = process.argv.slice(2)) {
       const folderSync = await syncStatus(root);
       // A mounted checkout's own .git: the setting that keeps its metadata writable by every group member.
       const checkout = folderSync.config?.backend === 'git' && folderSync.config.existingCheckout
-        ? await readSharedRepository(root, folderSync.config).then(sharedRepository => ({ sharedRepository }), error => ({ sharedRepository: null, error: error.message })) : undefined;
+        ? await Promise.all([readSharedRepository(root, folderSync.config), groupUnwritable(root)]).then(([sharedRepository, unwritable]) =>
+          ({ sharedRepository, groupUnwritable: unwritable.length, ...(unwritable.length ? { examples: unwritable.slice(0, 5) } : {}) }), error => ({ sharedRepository: null, error: error.message })) : undefined;
       emit({ version, state: root, configured, qmdAvailable, storageMode: value.settings.storage.mode,
         folderSync: checkout ? { ...folderSync, checkout } : folderSync, embeddings: { service: await embeddingStatus(), index: await indexStatus(root) },
         cloudPersistence: value.settings.storage.mode === 'local' ? 'disabled' : 'configured-not-verified',

@@ -81,9 +81,12 @@ Git processes. There is no force-push or automatic index cleanup.
 Adoption and every cycle set `core.sharedRepository=group` in the checkout's
 repository config, so Git objects, refs, logs and index written by any member of
 the Library's group (for example the agent's own `git` under another uid with
-umask 022) stay group read/write for the sync, and the reverse. `doctor` reports
-it as `folderSync.checkout.sharedRepository`. Metadata another uid wrote before
-the setting keeps its modes; that uid or an administrator adds group write once.
+umask 022) stay group read/write for the sync, and the reverse. Each cycle also
+gives the group write access to existing `.git` entries the Library's uid owns
+(directories `rwx` and setgid, writable files `rw`), as Git would have. `doctor`
+reports `folderSync.checkout.sharedRepository` and `groupUnwritable`, the count of
+`.git` entries the group still cannot write, with up to five `examples`. Entries
+another uid owns keep their modes; that uid or an administrator adds group write once.
 A staged-changes conflict names the staged paths: commit them through native Git,
 or unstage them so the next cycle commits them with the other eligible changes.
 
