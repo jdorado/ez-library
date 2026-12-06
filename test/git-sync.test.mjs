@@ -316,13 +316,18 @@ test('existing checkout shares its Git metadata with the group, so a writer with
   assert.deepEqual(doctor.data.folderSync.checkout, { sharedRepository: 'group', groupUnwritable: 0 });
   // Metadata this uid wrote before the setting (umask 022) is reported, then repaired by the next cycle.
   const legacy = path.join(checkout, '.git/objects/ee'), legacyLog = path.join(checkout, '.git/logs/HEAD');
-  await fs.mkdir(legacy, { mode: 0o755 }); await fs.chmod(legacy, 0o755); await fs.chmod(legacyLog, 0o644);
+  await fs.mkdir(legacy, { mode: 0o755 }); await fs.chmod(legacy, 0o755); await fs.chmod(legacyLog, 0o644); await fs.chmod(path.join(checkout, '.git'), 0o755);
+  // A symlink under .git is neither followed nor changed.
+  const outsideDir = path.join(root, 'outside-git'); await fs.mkdir(outsideDir, { mode: 0o700 }); await fs.chmod(outsideDir, 0o700);
+  await fs.symlink(outsideDir, path.join(checkout, '.git/link'));
   const before = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));
-  assert.equal(before.data.folderSync.checkout.groupUnwritable, 2);
-  assert.deepEqual(before.data.folderSync.checkout.examples.sort(), ['.git/logs/HEAD', '.git/objects/ee']);
+  assert.equal(before.data.folderSync.checkout.groupUnwritable, 3);
+  assert.deepEqual(before.data.folderSync.checkout.examples.sort(), ['.git', '.git/logs/HEAD', '.git/objects/ee']);
   await cycle(root, config);
-  assert.equal((await fs.stat(legacy)).mode & 0o070, 0o070);
+  for (const dir of [legacy, path.join(checkout, '.git')]) assert.equal((await fs.stat(dir)).mode & 0o070, 0o070);
   assert.equal((await fs.stat(legacyLog)).mode & 0o060, 0o060);
+  assert.equal((await fs.stat(outsideDir)).mode & 0o777, 0o700);
+  await fs.unlink(path.join(checkout, '.git/link'));
   // doctor still reports when the checkout's .git is gone.
   await fs.rename(path.join(checkout, '.git'), path.join(checkout, '.git-moved'));
   const missing = JSON.parse(execFileSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: { ...process.env, EZ_LIBRARY_STATE: root } }));

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { atomic, fail, hash, jsonBytes, locked, safePath, settings } from './store.mjs';
 import { native, succeeded } from './native.mjs';
@@ -110,17 +111,24 @@ async function sharedRepository(root, config) {
 // With repair, those this uid owns are fixed first and only other owners' entries are returned.
 export async function groupUnwritable(root, repair = false) {
   const base = path.join(root, 'files'), uid = process.getuid(), left = [];
-  for (const entry of await fs.readdir(path.join(base, '.git'), { recursive: true, withFileTypes: true })) {
-    const file = path.join(entry.parentPath, entry.name);
-    // Another git may remove a lock or temporary file meanwhile.
-    const stat = await fs.lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-    if (!stat || stat.isSymbolicLink()) continue;
+  // Another git may remove a lock or temporary entry meanwhile; that entry is simply skipped.
+  const gone = error => { if (['ENOENT', 'ELOOP'].includes(error.code)) return null; throw error; };
+  async function visit(file, top) {
+    const stat = await fs.lstat(file).catch(gone);
+    if (!stat || stat.isSymbolicLink() || !(stat.isDirectory() || stat.isFile())) return;
     const want = stat.isDirectory() ? 0o070 : stat.mode & 0o200 ? 0o060 : 0;
-    if ((stat.mode & want) === want) continue;
-    // setgid keeps new entries in the directory's group; the kernel may drop it, which Git tolerates too.
-    if (repair && stat.uid === uid) await fs.chmod(file, (stat.mode & 0o7777) | want | (stat.isDirectory() ? 0o2000 : 0));
-    else left.push(path.relative(base, file));
+    if ((stat.mode & want) !== want) {
+      if (repair && stat.uid === uid) {
+        // Through a handle opened without following links, so a swapped-in symlink is never chmodded.
+        const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(gone);
+        // setgid keeps new entries in the directory's group; the kernel may drop it, which Git tolerates too.
+        if (handle) try { await handle.chmod((stat.mode & 0o7777) | want | (stat.isDirectory() ? 0o2000 : 0)); } finally { await handle.close(); }
+      } else left.push(path.relative(base, file));
+    }
+    // A missing checkout .git is an error; a vanished subdirectory is not.
+    if (stat.isDirectory()) for (const name of await fs.readdir(file).catch(top ? e => { throw e; } : gone) ?? []) await visit(path.join(file, name), false);
   }
+  await visit(path.join(base, '.git'), true);
   return left;
 }
 async function cleanPullTree(root, config) {
