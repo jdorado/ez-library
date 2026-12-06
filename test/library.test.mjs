@@ -146,13 +146,37 @@ test('writer lock is fail-closed, including stale-looking locks', async t => {
   assert((await fs.stat(path.join(root, '.writer-lock'))).isDirectory());
 });
 
+test('writer lock with an unreadable owner record fails closed', async t => {
+  const root = await fixture(t); const lock = path.join(root, '.writer-lock');
+  await fs.symlink('not json', lock);
+  await assert.rejects(save(root, 'blocked'), { code: 'BUSY', message: /needs attention/ });
+  assert.equal(await fs.readlink(lock), 'not json');
+});
+
+test('the writer lock exists only with its owner record, and a killed writer is reclaimed, not left ownerless', async t => {
+  const { hostname } = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const root = await fixture(t); const lock = path.join(root, '.writer-lock');
+  await locked(root, async () => {
+    assert((await fs.lstat(lock)).isSymbolicLink());
+    assert.equal(JSON.parse(await fs.readlink(lock)).pid, process.pid);
+  });
+  await assert.rejects(fs.lstat(lock), code('ENOENT'));
+  const store = new URL('../src/store.mjs', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { locked } = await import(${JSON.stringify(store)});
+    await locked(process.argv[1], () => { process.stdout.write('held'); return new Promise(() => {}); });`, root]);
+  await new Promise(resolve => child.stdout.once('data', resolve));
+  child.kill('SIGKILL'); await new Promise(resolve => child.on('exit', resolve));
+  const left = JSON.parse(await fs.readlink(lock));
+  assert.equal(left.pid, child.pid); assert.equal(left.host, hostname());
+  assert.equal(await locked(root, () => 'ran'), 'ran');
+  await assert.rejects(fs.lstat(lock), code('ENOENT'));
+});
+
 test('a live writer is waited for instead of failing BUSY', async t => {
   const root = await fixture(t); const lock = path.join(root, '.writer-lock');
-  await fs.mkdir(lock);
-  await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid + 1, host: 'other', at: new Date().toISOString() }));
-  const release = new Promise(resolve => setTimeout(async () => {
-    await fs.rm(path.join(lock, 'owner')); await fs.rmdir(lock); resolve();
-  }, 600));
+  await fs.symlink(JSON.stringify({ pid: process.pid + 1, host: 'other', at: new Date().toISOString() }), lock);
+  const release = new Promise(resolve => setTimeout(async () => { await fs.unlink(lock); resolve(); }, 600));
   await save(root, 'after wait');
   await release;
   await assert.rejects(fs.stat(lock), code('ENOENT'));
@@ -162,8 +186,7 @@ test('a lock left by a dead process on this host is reclaimed, including a resta
   const { hostname } = await import('node:os');
   for (const pid of [process.pid, 2 ** 22 + 7]) {
     const root = await fixture(t); const lock = path.join(root, '.writer-lock');
-    await fs.mkdir(lock);
-    await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid, host: hostname(), at: '2026-11-24T08:10:12.895Z' }));
+    await fs.symlink(JSON.stringify({ pid, host: hostname(), at: '2026-11-24T08:10:12.895Z' }), lock);
     assert.equal(await locked(root, () => 'ran'), 'ran');
     await assert.rejects(fs.stat(lock), code('ENOENT'));
   }
@@ -178,8 +201,7 @@ test('concurrent processes reclaim one dead lock without overlapping writers', a
       await new Promise(r => setTimeout(r, 30)); await fs.rm(f); });`;
   for (let round = 0; round < 5; round++) {
     const root = await fixture(t); const lock = path.join(root, '.writer-lock');
-    await fs.mkdir(lock);
-    await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: 2 ** 22 + 7, host: hostname(), at: '2026-11-24T08:10:12.895Z' }));
+    await fs.symlink(JSON.stringify({ pid: 2 ** 22 + 7, host: hostname(), at: '2026-11-24T08:10:12.895Z' }), lock);
     const codes = await Promise.all(Array.from({ length: 4 }, () => new Promise(resolve =>
       spawn(process.execPath, ['--input-type=module', '-e', child, root], { stdio: 'inherit' }).on('exit', resolve))));
     assert.deepEqual(codes, [0, 0, 0, 0]);
@@ -191,21 +213,20 @@ test('concurrent processes reclaim one dead lock without overlapping writers', a
 test('a reclaim mutex left by a crash makes writers wait, not spin', async t => {
   const { hostname } = await import('node:os');
   const root = await fixture(t); const lock = path.join(root, '.writer-lock');
-  await fs.mkdir(lock); await fs.mkdir(`${lock}.reclaim`);
-  await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: 2 ** 22 + 7, host: hostname(), at: '2026-11-24T08:10:12.895Z' }));
+  await fs.mkdir(`${lock}.reclaim`);
+  await fs.symlink(JSON.stringify({ pid: 2 ** 22 + 7, host: hostname(), at: '2026-11-24T08:10:12.895Z' }), lock);
   const cpu = process.cpuUsage();
   await assert.rejects(locked(root, () => assert.fail('must not run'), { signal: AbortSignal.timeout(1000) }), { name: 'AbortError' });
   const used = process.cpuUsage(cpu); assert((used.user + used.system) / 1000 < 400, 'waiting must sleep between attempts');
-  assert((await fs.stat(lock)).isDirectory());
+  assert((await fs.lstat(lock)).isSymbolicLink());
 });
 
 test('an aborted wait gives up without taking the lock', async t => {
   const root = await fixture(t); const lock = path.join(root, '.writer-lock');
-  await fs.mkdir(lock);
-  await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid + 1, host: 'other', at: new Date().toISOString() }));
+  await fs.symlink(JSON.stringify({ pid: process.pid + 1, host: 'other', at: new Date().toISOString() }), lock);
   const controller = new AbortController(); setTimeout(() => controller.abort(), 300);
   await assert.rejects(locked(root, () => assert.fail('must not run'), { signal: controller.signal }), { name: 'AbortError' });
-  assert.equal(JSON.parse(await fs.readFile(path.join(lock, 'owner'), 'utf8')).host, 'other');
+  assert.equal(JSON.parse(await fs.readlink(lock)).host, 'other');
 });
 
 test('list honors prefix and a bounded result size', async t => {

@@ -91,8 +91,10 @@ export async function initialize(root) {
   }
   return root;
 }
-// A live writer records itself in the lock and others wait for it briefly. A lock
-// with no owner is an interrupted operation and fails closed. A lock owned on this
+// The lock is a symlink whose target is its owner record: created and removed in one
+// step, so no crash leaves a lock without its owner. Others wait for a live writer
+// briefly. A lock with no readable owner (a directory left by a release before
+// 0.1.0-beta.27) is an interrupted operation and fails closed. A lock owned on this
 // host by a process that no longer exists is reclaimed: a restarted container keeps
 // its hostname and often its pid, so pid + host alone would match the dead writer.
 // Same hostname is taken to mean the same pid namespace (Docker's default).
@@ -100,8 +102,8 @@ const LOCK_WAIT_MS = 60_000;
 const OWNERLESS_GRACE_MS = 1_000;
 const PROCESS_ID = randomUUID();
 async function lockOwner(lock) {
-  try { return JSON.parse(await fs.readFile(path.join(lock, 'owner'), 'utf8')); }
-  catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return null; throw e; }
+  try { return JSON.parse(await fs.readlink(lock)); }
+  catch (e) { if (e.code === 'ENOENT' || e.code === 'EINVAL' || e instanceof SyntaxError) return null; throw e; }
 }
 function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return true; // unreadable owner: fail closed
@@ -119,7 +121,7 @@ async function reclaim(lock, dead) {
   try {
     const owner = await lockOwner(lock);
     if (!owner || !['pid', 'host', 'id', 'at'].every(k => owner[k] === dead[k])) return false;
-    await fs.rm(path.join(lock, 'owner'), { force: true }); await fs.rmdir(lock);
+    await fs.unlink(lock);
     return true;
   } finally { await fs.rmdir(mutex); }
 }
@@ -129,9 +131,7 @@ async function acquire(lock, signal) {
   for (;;) {
     signal?.throwIfAborted();
     try {
-      await fs.mkdir(lock, { mode: 0o700 });
-      try { await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid, host: hostname(), id: PROCESS_ID, at: new Date().toISOString() }), { mode: 0o600, flag: 'wx' }); }
-      catch (e) { await fs.rmdir(lock); throw e; }
+      await fs.symlink(JSON.stringify({ pid: process.pid, host: hostname(), id: PROCESS_ID, at: new Date().toISOString() }), lock);
       return;
     } catch (e) { if (e.code !== 'EEXIST') throw e; }
     const owner = await lockOwner(lock);
@@ -158,7 +158,7 @@ export async function locked(root, fn, { signal } = {}) {
   const lock = path.join(root, '.writer-lock');
   await acquire(lock, signal);
   try { return await fn(await initialize(root)); }
-  finally { await fs.rm(path.join(lock, 'owner'), { force: true }); await fs.rmdir(lock); }
+  finally { await fs.unlink(lock); }
 }
 async function opened(file, read) {
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
